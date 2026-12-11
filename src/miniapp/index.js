@@ -13,6 +13,7 @@ import { VIEWS_POLISH } from "./views-polish.js";
 import { VIEWS_PERSONAL } from "./views-personal.js";
 import { MODEL_PICKER } from "./model-picker.js";
 import { WORKSPACE_JS } from "./workspace.js";
+import { VIEWS_PRO } from "./views-pro.js";
 import { APP_I18N } from './i18n.js';
 
 // ترتیب مهم است: Shell قبل از UI Kit میآید تا Kit نسخهٔ ارتقایافتهٔ
@@ -28,7 +29,8 @@ export const APP_JS = [
   UI_KIT,
   VIEWS_PERSONAL,
   MODEL_PICKER,
-  WORKSPACE_JS
+  WORKSPACE_JS,
+  VIEWS_PRO
 ].join("\n");
 
 

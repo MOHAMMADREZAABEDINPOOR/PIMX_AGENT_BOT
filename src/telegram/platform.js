@@ -62,6 +62,8 @@ export function platformMenuKb(appUrl) {
     [{ text: pxText("✦ ایجنت‌ها"), callback_data: "pf:agents" }, { text: pxText("⏱ اتوماسیون"), callback_data: "pf:tasks" }],
     [{ text: pxText("⚡ اجرای ایجنتیک"), callback_data: "pf:do" }, { text: pxText("⚔️ آرنای مقایسه"), callback_data: "pf:arena" }],
     [{ text: pxText("🚀 تست سرعت زنده"), callback_data: "pf:speedtest" }, { text: pxText("✨ تقویت پرامپت"), callback_data: "pf:enhance" }],
+    [{ text: pxText("💻 بازبینی کد"), callback_data: "pf:codereview" }, { text: pxText("🌐 بازرس URL"), callback_data: "pf:inspect" }],
+    [{ text: pxText("🎓 آموزگار هوشمند"), callback_data: "pf:tutor" }, { text: pxText("🔬 تحقیق عمیق"), callback_data: "pf:deep" }],
     [{ text: pxText("▥ مصرف و هزینه"), callback_data: "pf:usage" }]
   ];
   if (appUrl) rows.unshift([{ text: "🖥 Mini App", web_app: { url: appUrl } }]);
@@ -282,6 +284,47 @@ export async function handlePlatformCommand(env, chatId, userId, cmd, args, opts
       } catch (e) {
         await send(chatId, pxTemplate`⚠️ خطا در تقویت پرامپت: <i>${esc(e.message)}</i>`, backKb(), waitMsg);
       }
+      return true;
+    }
+
+    case "/codereview": {
+      if (!args) {
+        await send(chatId, pxText("💻 <b>بازبینی و معماری کد</b>\n\nفرمت: <code>/codereview کد یا توضیح معماری شما</code>"), backKb());
+        return true;
+      }
+      return runAgentTg(env, chatId, userId, "builtin:architect", `Review, optimize, and find bugs in this code:\n\n${args}`);
+    }
+
+    case "/inspect": {
+      if (!args) {
+        await send(chatId, pxText("🌐 <b>بازرس زنده URL/API</b>\n\nفرمت: <code>/inspect https://example.com</code>"), backKb());
+        return true;
+      }
+      const waitMsg = await send(chatId, pxText("🌐 <i>در حال بررسی زنده آدرس...</i>"));
+      const r = await runTool(env, "url_inspector", { url: args.trim() }, { userId, confirmed: true });
+      await send(chatId, r.ok
+        ? `🌐 <b>نتیجه بازرسی URL</b> (${fmtMs(r.ms)})\n\n<pre>${esc(JSON.stringify(r.result, null, 2).slice(0, 3200))}</pre>`
+        : pxTemplate`⚠️ خطا در بازرسی URL: <i>${esc(r.error)}</i>`, backKb(), waitMsg);
+      return true;
+    }
+
+    case "/tutor": {
+      if (!args) {
+        await send(chatId, pxText("🎓 <b>آموزگار هوشمند گام‌به‌گام</b>\n\nفرمت: <code>/tutor مبحثی که می‌خواهی یاد بگیری</code>"), backKb());
+        return true;
+      }
+      return runAgentTg(env, chatId, userId, "builtin:tutor", args);
+    }
+
+    case "/json": {
+      if (!args) {
+        await send(chatId, pxText('🧩 <b>اعتبارسنج و فرمت‌کننده JSON</b>\n\nفرمت: <code>/json {"key":"value"}</code>'), backKb());
+        return true;
+      }
+      const r = await runTool(env, "json_transform", { data: args.trim() }, { userId, confirmed: true });
+      await send(chatId, r.ok
+        ? `🧩 <b>JSON معتبر است ✓</b>\n\n<pre>${esc(JSON.stringify(r.result, null, 2).slice(0, 3200))}</pre>`
+        : pxTemplate`⚠️ JSON نامعتبر: <i>${esc(r.error)}</i>`, backKb());
       return true;
     }
 
@@ -1148,6 +1191,10 @@ export async function handlePlatformCallback(env, cq, opts = {}) {
   if (action === "do") { await ack(); return handlePlatformCommand(env, chatId, userId, "/do", ""); }
   if (action === "arena") { await ack(); return handlePlatformCommand(env, chatId, userId, "/arena", ""); }
   if (action === "enhance") { await ack(); return handlePlatformCommand(env, chatId, userId, "/enhance", ""); }
+  if (action === "codereview") { await ack(); return handlePlatformCommand(env, chatId, userId, "/codereview", ""); }
+  if (action === "inspect") { await ack(); return handlePlatformCommand(env, chatId, userId, "/inspect", ""); }
+  if (action === "tutor") { await ack(); return handlePlatformCommand(env, chatId, userId, "/tutor", ""); }
+  if (action === "deep") { await ack(); return handlePlatformCommand(env, chatId, userId, "/deep", ""); }
   if (action === "models") { await ack(); return modelsBrowser(env, chatId, editMsg); }
   if (action === "mall") { await ack(); return listModelsMsg(env, chatId, "all-list", null, editMsg, Number(arg) || 0); }
   if (action === "mhealthy") { await ack(); return listModelsMsg(env, chatId, "healthy", null, editMsg); }
@@ -1632,6 +1679,7 @@ export const PLATFORM_COMMANDS = [
   "/shortcuts", "/macros", "/voice", "/transcribe",
   "/tools", "/tool", "/automate", "/tasks", "/workflows", "/workflow",
   "/promptlab", "/alert", "/audit", "/council",
-  "/do", "/agentic", "/deep", "/arena", "/versus", "/speedtest", "/enhance"
+  "/do", "/agentic", "/deep", "/arena", "/versus", "/speedtest", "/enhance",
+  "/codereview", "/inspect", "/tutor", "/json"
 ];
 

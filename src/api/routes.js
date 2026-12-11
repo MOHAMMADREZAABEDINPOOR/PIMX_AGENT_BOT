@@ -595,6 +595,11 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
       const r = await runTool(env, body.tool, body.args || {}, { userId, confirmed: !!body.confirmed });
       return r.ok ? ok(r) : fail(r.error, r.needsConfirmation ? 428 : 400);
     }
+    if ((m = match(path, "/tools/:name/run")) && method === "POST") {
+      const args = body.args && typeof body.args === "object" ? body.args : body;
+      const r = await runTool(env, m.name, args || {}, { userId, confirmed: !!body.confirmed || admin });
+      return r.ok ? ok(r) : fail(r.error, r.needsConfirmation ? 428 : 400);
+    }
     if ((m = match(path, "/tools/risk-levels")) && method === "GET") {
       const { TOOL_RISK_LEVELS, RISK_POLICIES } = await import("../agents/tools.js");
       return ok({
@@ -1318,7 +1323,7 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
     if ((m = match(path, "/agents/:id/duplicate")) && method === "POST") return ok(await duplicateAgent(env, m.id, userId));
     if ((m = match(path, "/agents/:id/run")) && method === "POST") {
       if (!body.goal) return fail(pxText("goal لازم است"));
-      const r = await runAgent(env, { agentId: m.id, goal: body.goal, userId, context: body.context, maxSteps: body.maxSteps, confirmDangerous: !!body.confirmDangerous });
+      const r = await runAgent(env, { agentId: m.id, goal: body.goal, userId, context: body.context, maxSteps: body.maxSteps, modelId: body.modelId || null, confirmDangerous: !!body.confirmDangerous });
       return ok(r);
     }
     if ((m = match(path, "/agents/runs/:id")) && method === "GET") {

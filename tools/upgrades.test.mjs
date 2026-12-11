@@ -154,3 +154,23 @@ test("New specialist agents and agentic tools are registered and functional", as
   assert.equal(res.ok, true);
   assert.equal(res.result.value, "PIMX");
 });
+
+test("Mini App Pro views & CSS render cleanly with valid JS syntax", async () => {
+  const { miniAppResponse } = await import("../src/miniapp/index.js");
+  const html = await miniAppResponse().text();
+  for (const marker of [".pro-hero", ".pro-grid", "viewProAgentic", "viewProArena", "viewProSpeedtest", "viewProResearch", "viewProEnhancer", "viewProCodeLab", "homeAskPro"]) {
+    assert.ok(html.includes(marker), `missing ${marker}`);
+  }
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(m => m[1].trim()).filter(Boolean);
+  assert.ok(scripts.length >= 1);
+  for (const code of scripts) {
+    assert.doesNotThrow(() => new Function(code));
+  }
+});
+
+test("json_transform tool validates and extracts nested paths", async () => {
+  const { runTool } = await import("../src/agents/tools.js");
+  const res = await runTool({}, "json_transform", { data: '{"bot":{"name":"PIMXAGENT","ultra":true}}', path: "bot.name" }, { confirmed: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.result.value, "PIMXAGENT");
+});
