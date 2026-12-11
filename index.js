@@ -2910,7 +2910,7 @@ async function handleCallback(env, cq) {
 async function handleLocalizedCallback(env, cq) {
   const chatId = cq.message?.chat?.id;
   const userId = cq.from.id;
-  const data = cq.data || "";
+  let data = cq.data || "";
   const ack = (text = "", alert = false) =>
     sendTG("answerCallbackQuery", { callback_query_id: cq.id, text, show_alert: alert });
 
