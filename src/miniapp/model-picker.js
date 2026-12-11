@@ -66,6 +66,7 @@ function renderModelPickerResults() {
 function chooseChatModel(id) {
   if (!modelPicker || (id && !modelPicker.models.some(function (m) { return m.id === id; }))) return;
   S.chat.modelId = id;
+  try { if (id) localStorage.setItem("pimx_chat_model", id); else localStorage.removeItem("pimx_chat_model"); } catch (e) {}
   const trigger = document.getElementById('cmodel');
   if (trigger) trigger.outerHTML = chatModelTriggerHtml(modelPicker.models);
   closeModelPicker();

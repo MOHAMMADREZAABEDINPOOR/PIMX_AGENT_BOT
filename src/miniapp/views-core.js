@@ -172,7 +172,7 @@ async function viewChat() {
     }
   }
 
-  if (S.chat.modelId && !models.some(function (m) { return m.id === S.chat.modelId; })) S.chat.modelId = "";
+  if (S.chat.modelId && models.length && !models.some(function (m) { return m.id === S.chat.modelId; })) { S.chat.modelId = ""; try { localStorage.removeItem("pimx_chat_model"); } catch (e) {} }
 
   const sideList = (convs || []).length ? convs.map(function (c) {
     return '<div class="citem ' + (S.chat.id === c.id ? "on" : "") + '" data-id="' + h(c.id) + '"' + act("openConv", c.id) + ">" +
@@ -189,6 +189,7 @@ async function viewChat() {
     '<div class="cbar">' +
     '<button class="ibtn ctoggle' + (S.chat.sideOpen ? " on" : "") + '"' + act("toggleChatSide") + pxText(' aria-label="گفتگوهای قبلی">') + pxIcon('menu') + '</button>' +
     chatModelTriggerHtml(models) +
+    '<button class="ibtn' + (S.chat.agentic ? ' on' : '') + '"' + act("toggleAgentic") + pxText(' title="حالت ایجنتیک (اجرای خودکار ابزارها)" aria-label="حالت ایجنتیک">⚡</button>') +
     '<button class="ibtn"' + act("newChat") + pxText(' aria-label="گفتگوی جدید">＋</button>') +
     (S.chat.id ? '<button class="ibtn"' + act("renameConv") + ' title="rename">✎</button>' +
       '<button class="ibtn"' + act("delConv") + ' title="delete">🗑</button>' : "") +
@@ -492,6 +493,13 @@ window.pruneChats = async function () {
     render();
   } catch (e) { toast(e.message, "err"); }
 };
+window.toggleAgentic = function () {
+  S.chat.agentic = !S.chat.agentic;
+  try { localStorage.setItem("pimx_chat_agentic", S.chat.agentic ? "1" : "0"); } catch (e) {}
+  haptic("selection");
+  toast(S.chat.agentic ? pxText("⚡ حالت ایجنتیک روشن شد (اجرای خودکار ابزارها)") : pxText("💬 حالت چت استریم عادی فعال شد"), "ok");
+  render();
+};
 window.sendChat = async function () {
   if (S.chat.sending) { if (S.chat.controller) S.chat.controller.abort(); return; }
   const ta = document.getElementById("cinput");
@@ -519,6 +527,34 @@ window.sendChat = async function () {
     const headers = { "Content-Type": "application/json" };
     if (S.token) headers.Authorization = "Bearer " + S.token;
     else if (tgInitData()) headers["X-Telegram-Init-Data"] = tgInitData();
+
+    if (S.chat.agentic) {
+      S.chat.messages[ai].content = pxText("⚡ در حال برنامه‌ریزی و اجرای موازی ابزارها…");
+      paintMsgs();
+      const agRes = await fetch("/api/chat/agentic", {
+        method: "POST", headers: headers, signal: controller.signal,
+        body: JSON.stringify({
+          prompt: text,
+          modelId: S.chat.modelId || undefined,
+          conversationId: conversationId || undefined
+        })
+      });
+      const agJson = await agRes.json().catch(function () { return {}; });
+      if (!agRes.ok || !agJson.ok) throw new Error(agJson.error || ("HTTP " + agRes.status));
+      const d = agJson.data || {};
+      if (!S.chat.id && d.conversationId) { S.chat.id = d.conversationId; S.chat.loadedId = d.conversationId; }
+      const toolCount = (d.toolCalls || []).length;
+      const srcBlock = (d.sources || []).length
+        ? "\n\n" + d.sources.slice(0, 5).map(function (s) { return "• [" + (s.title || s.uri) + "](" + s.uri + ")"; }).join("\n")
+        : "";
+      txt = (d.answer || d.text || "") + srcBlock;
+      meta = { model: d.model, provider: "Agentic" + (toolCount ? " (" + toolCount + ")" : ""), latency: d.latency };
+      S.chat.messages[ai] = { role: "assistant", content: txt, model: meta.model, provider: meta.provider, latency: meta.latency };
+      finished = true;
+      paintMsgs();
+      bust();
+      return;
+    }
 
     const res = await fetch("/api/chat/stream", {
       method: "POST", headers: headers, signal: controller.signal,

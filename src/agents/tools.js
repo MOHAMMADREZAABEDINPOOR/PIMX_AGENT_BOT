@@ -756,6 +756,131 @@ registerTool({
   }
 });
 
+registerTool({
+  name: "parallel_web_search",
+  get description(){return pxText("جستجوی همزمان و موازی تا ۳ کوئری وب با حذف نتایج تکراری برای تحقیق فوق‌سریع")},
+  input: {
+    type: "object",
+    properties: {
+      queries: { type: "array", items: { type: "string" }, description: "Up to 3 search queries" },
+      query: { type: "string", description: "Single fallback query" }
+    }
+  },
+  riskLevel: "low",
+  security: { canAccessNetwork: true, inputValidation: "strict", outputSanitization: "basic" },
+  run: async ({ args }) => {
+    const list = Array.isArray(args.queries) && args.queries.length
+      ? args.queries.slice(0, 3)
+      : (args.query ? [String(args.query)] : []);
+    if (!list.length) throw new Error("queries is required");
+    if (!ctx.ai?.webSearch) throw new Error("webSearch unavailable");
+    const batches = await Promise.all(list.map(q => ctx.ai.webSearch(String(q)).catch(() => [])));
+    const seen = new Set();
+    const merged = [];
+    for (let i = 0; i < batches.length; i++) {
+      for (const hit of (batches[i] || [])) {
+        const uri = hit.uri || hit.url || "";
+        if (!uri || seen.has(uri)) continue;
+        seen.add(uri);
+        merged.push({ title: hit.title || uri, url: uri, snippet: String(hit.snippet || "").slice(0, 320), query: list[i] });
+      }
+    }
+    return { queries: list, count: merged.length, results: merged.slice(0, 12) };
+  }
+});
+
+registerTool({
+  name: "url_inspector",
+  get description(){return pxText("بررسی سریع وضعیت HTTP، زمان پاسخ، عنوان و متن تمیز یک صفحه وب")},
+  input: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+  riskLevel: "low",
+  security: { canAccessNetwork: true, inputValidation: "strict", outputSanitization: "strict" },
+  run: async ({ args }) => {
+    const u = new URL(String(args.url || "").trim());
+    if (!/^https?:$/.test(u.protocol)) throw new Error("Only http/https allowed");
+    if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|::1)/i.test(u.hostname)) throw new Error("Private hosts blocked");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    const t0 = Date.now();
+    try {
+      const res = await fetch(u.toString(), { headers: { "User-Agent": "PIMXAGENT/2.0" }, signal: ctrl.signal });
+      const raw = (await res.text()).slice(0, 40000);
+      const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim().slice(0, 160) : u.hostname;
+      const text = raw
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 3000);
+      return { url: u.toString(), status: res.status, ok: res.ok, ms: Date.now() - t0, contentType: res.headers.get("content-type") || "", title, excerpt: text };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+});
+
+registerTool({
+  name: "json_transform",
+  get description(){return pxText("اعتبارسنجی، استخراج کلید و خلاصه‌سازی دقیق داده‌های JSON")},
+  input: {
+    type: "object",
+    properties: {
+      data: { type: "string", description: "Raw JSON string" },
+      path: { type: "string", description: "Optional dot path like items.0.name" }
+    },
+    required: ["data"]
+  },
+  riskLevel: "safe",
+  run: async ({ args }) => {
+    const parsed = typeof args.data === "string" ? JSON.parse(args.data) : args.data;
+    let current = parsed;
+    if (args.path) {
+      for (const seg of String(args.path).split(".").filter(Boolean)) {
+        if (current == null) break;
+        current = current[seg];
+      }
+    }
+    const isArr = Array.isArray(current);
+    return {
+      valid: true,
+      type: isArr ? "array" : typeof current,
+      length: isArr ? current.length : (current && typeof current === "object" ? Object.keys(current).length : null),
+      value: current
+    };
+  }
+});
+
+registerTool({
+  name: "model_speedtest",
+  get description(){return pxText("تست سرعت زنده (پینگ و تاخیر واقعی) مدل‌های فعال رجیستری به صورت موازی")},
+  input: { type: "object", properties: { limit: { type: "number" } } },
+  riskLevel: "low",
+  run: async ({ env, args }) => {
+    const { runSpeedTest } = await import("./runtime.js");
+    return runSpeedTest(env, { limit: Math.min(8, Math.max(1, Number(args.limit) || 5)) });
+  }
+});
+
+registerTool({
+  name: "quick_compare",
+  get description(){return pxText("مقایسه همزمان پاسخ و سرعت ۲ یا ۳ مدل روی یک سوال واحد")},
+  input: {
+    type: "object",
+    properties: {
+      prompt: { type: "string" },
+      count: { type: "number" }
+    },
+    required: ["prompt"]
+  },
+  riskLevel: "low",
+  run: async ({ env, args, meta }) => {
+    const { runLiveArena } = await import("./runtime.js");
+    return runLiveArena(env, { prompt: args.prompt, count: Math.min(3, Math.max(2, Number(args.count) || 2)), userId: meta?.userId || 0 });
+  }
+});
+
 // ─────────────────────────────────────────────
 // 🔌 MCP — ثبت سرورهای خارجی و expose ابزارهایشان
 // ─────────────────────────────────────────────

@@ -27,7 +27,7 @@ import { runBenchmark, listBenchmarks, getBenchmark, compareModels, BENCH_TASKS,
 import { getRoutingConfig, setRoutingConfig, addRule, deleteRule, POLICIES, LB_STRATEGIES, selectModels, route } from "../gateway/router.js";
 import { snapshot, monitorHistory, healthOverview, usageRange, listAlertRules, addAlertRule, deleteAlertRule, listAlertEvents, evaluateAlerts, healthSweep } from "../ops/monitor.js";
 import { listTools, runTool, listMcpServers, addMcpServer, deleteMcpServer, syncMcpTools } from "../agents/tools.js";
-import { listAgents, getAgent, createAgent, updateAgent, deleteAgent, duplicateAgent, runAgent, listRuns, getRun, BUILTIN_AGENTS } from "../agents/runtime.js";
+import { listAgents, getAgent, createAgent, updateAgent, deleteAgent, duplicateAgent, runAgent, runAutoAgentic, runLiveArena, runSpeedTest, enhancePrompt, listRuns, getRun, BUILTIN_AGENTS } from "../agents/runtime.js";
 import { parseIntent, execute, needsConfirmation } from "../agents/nlops.js";
 import {
   listTasks, createTask, updateTask, deleteTask, runTask, getTask, taskFromNaturalLanguage,
@@ -421,8 +421,20 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
     if ((m = match(path, "/providers/:id/test")) && method === "POST") {
       const p = await getProvider(env, m.id);
       if (!p) return fail(pxText("پروایدر یافت نشد"), 404);
-      const { plain } = await pickKey(env, p);
-      const report = await diagnose({ baseUrl: p.baseUrl, apiKey: plain, format: p.format, auth: p.auth, authHeader: p.authHeader, authQuery: p.authQuery, headers: p.headers, model: body.model });
+      const [{ plain }, regModels] = await Promise.all([
+        pickKey(env, p),
+        listModels(env, { providerId: p.id })
+      ]);
+      const candidateModels = regModels
+        .filter(x => x.enabled !== false && x.capabilities?.chat?.supported !== false)
+        .sort((a, b) => (b.status === "healthy") - (a.status === "healthy"))
+        .map(x => x.apiModelId);
+      const report = await diagnose({
+        baseUrl: p.baseUrl, apiKey: plain, format: p.format,
+        auth: p.auth, authHeader: p.authHeader, authQuery: p.authQuery,
+        headers: p.headers, org: p.org, model: body.model || "",
+        candidateModels
+      });
       const fresh = await getProvider(env, m.id);
       fresh.status = report.ok ? "healthy" : (report.info?.compatible ? "degraded" : "failed");
       fresh.lastChecked = new Date().toISOString();
@@ -876,7 +888,8 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
         await indexAdd(env, `convindex:${userId}`, convId);
       }
       const res = await route(env, messages, {
-        modelId: body.modelId, task: body.task, policy: response.policy,
+        modelId: body.modelId, strictModel: Boolean(body.modelId && body.modelId !== "auto"),
+        task: body.task, policy: response.policy,
         maxTokens: response.maxTokens, temperature: body.temperature ?? 0.7, userId,
         text: messages.filter(x => x.role === "user").map(x => typeof x.content === "string" ? x.content : "").join(" ")
       });
@@ -933,6 +946,7 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
         modelId: body.modelId,
         userId,
         options: {
+          strictModel: Boolean(body.modelId && body.modelId !== "auto"),
           task: body.task,
           policy: response.policy,
           maxTokens: response.maxTokens,
@@ -968,6 +982,58 @@ async function handleLocalizedApi(request, env, botToken, adminId) {
       });
 
       return createSSEResponse(stream);
+    }
+
+    // ── chat/agentic (Auto-Agentic mode with parallel tools) ──
+    if (path === "/chat/agentic" && method === "POST") {
+      const prompt = String(body.prompt || (body.messages || []).filter(x => x.role === "user").slice(-1)[0]?.content || "").trim();
+      if (!prompt) return fail(pxText("پیام خالی است"));
+      let convId = body.conversationId || null;
+      if (body.save !== false) {
+        convId = convId || newId("conv");
+        const ckey = `conv:${userId}:${convId}`;
+        const conv = await kvGet(env, ckey, null) || {
+          id: convId, userId, title: pxText("گفتگوی ایجنتیک"), messages: [], createdAt: nowIso(), updatedAt: nowIso(),
+          pinned: false, favorite: false, folder: body.folder || "default", archived: false
+        };
+        conv.messages.push({ id: newId("msg"), role: "user", content: prompt, ts: nowIso() });
+        await kvPut(env, ckey, conv);
+        await indexAdd(env, `convindex:${userId}`, convId);
+      }
+      const res = await runAutoAgentic(env, {
+        goal: prompt,
+        userId,
+        modelId: body.modelId || null,
+        context: body.context || ""
+      });
+      if (convId && body.save !== false) {
+        const ckey = `conv:${userId}:${convId}`;
+        const conv = await kvGet(env, ckey, null);
+        if (conv) {
+          conv.messages.push({
+            id: newId("msg"), role: "assistant", content: res.answer || "",
+            model: res.model, provider: "Agentic", latency: res.latency,
+            steps: res.steps, toolCalls: res.toolCalls, sources: res.sources, ts: nowIso()
+          });
+          if (conv.messages.length <= 2) conv.title = prompt.replace(/\s+/g, " ").slice(0, 48);
+          conv.updatedAt = nowIso();
+          await kvPut(env, ckey, conv);
+        }
+      }
+      return ok({ ...res, text: res.answer, conversationId: convId });
+    }
+
+    // ── speedtest / arena / prompt enhancer ──
+    if (path === "/speedtest" && method === "POST") {
+      return ok(await runSpeedTest(env, { limit: Math.min(8, Math.max(1, Number(body.limit) || 6)) }));
+    }
+    if (path === "/arena" && method === "POST") {
+      if (!body.prompt) return fail(pxText("پرامپت خالی است"));
+      return ok(await runLiveArena(env, { prompt: body.prompt, modelIds: body.modelIds || [], count: Math.min(3, Math.max(2, Number(body.count) || 3)), userId }));
+    }
+    if (path === "/prompt/enhance" && method === "POST") {
+      if (!body.prompt) return fail(pxText("پرامپت خالی است"));
+      return ok(await enhancePrompt(env, { prompt: body.prompt, modelId: body.modelId || null, userId }));
     }
 
     // ── conversations (Mini App chat history) ─

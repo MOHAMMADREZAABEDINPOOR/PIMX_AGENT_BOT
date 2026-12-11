@@ -4,6 +4,7 @@ import { pxText, pxTemplate } from '../i18n/server.js';
 // ─────────────────────────────────────────────
 import { kvGet, kvPut, newId, nowIso } from "../core/kv.js";
 import { audit } from "../core/audit.js";
+import { runInBackground } from "../core/ctx.js";
 import { getProvider, listProviders } from "./providers.js";
 import { callChat } from "./client.js";
 import {
@@ -133,43 +134,87 @@ function applyStrategy(candidates, strategy, weights, allModels) {
   }
 }
 
+// تطبیق دقیق مدل انتخابی کاربر با اولویت: id دقیق → slug دقیق → apiModelId دقیق
+export function resolveExplicitModel(all, modelId) {
+  if (!modelId || modelId === "auto") return null;
+  const target = String(modelId).trim();
+  const exactId = all.find(m => m.id === target);
+  if (exactId) return exactId;
+  const exactSlug = all.find(m => m.slug === target);
+  if (exactSlug) return exactSlug;
+  const byApi = all.filter(m => m.apiModelId === target);
+  if (byApi.length) {
+    return byApi.find(m => m.enabled !== false && m.status === "healthy")
+      || byApi.find(m => m.enabled !== false)
+      || byApi[0];
+  }
+  const low = target.toLowerCase();
+  const byApiCi = all.filter(m => String(m.apiModelId || "").toLowerCase() === low);
+  if (byApiCi.length) {
+    return byApiCi.find(m => m.enabled !== false && m.status === "healthy") || byApiCi[0];
+  }
+  return null;
+}
+
 // انتخاب زنجیره مدل (اصلی + fallbackها) بر اساس رجیستری واقعی
 export async function selectModels(env, { text = "", task, opts = {} } = {}) {
-  const cfg = await getRoutingConfig(env);
-  const all = await listModels(env);
+  const [cfg, all, globalWeights] = await Promise.all([
+    getRoutingConfig(env),
+    listModels(env),
+    getWeights(env)
+  ]);
   const resolvedTask = task || classifyTask(text, opts);
   const weights = { ...(POLICIES[opts.policy || cfg.policy]?.weights || POLICIES.balanced.weights) };
-  const globalWeights = await getWeights(env);
   const merged = { ...globalWeights, ...weights };
 
   const chain = [];
   const push = m => { if (m && !chain.find(x => x.id === m.id)) chain.push(m); };
 
-  // ۱) مدل صریح
-  if (opts.modelId) push(all.find(m => m.id === opts.modelId || m.slug === opts.modelId));
+  const hasExplicit = Boolean(opts.modelId && opts.modelId !== "auto");
+  const explicit = hasExplicit ? resolveExplicitModel(all, opts.modelId) : null;
+  const strict = hasExplicit && opts.allowFallback !== true && opts.strictModel !== false;
+
+  // ۱) مدل صریح کاربر — در حالت strict فقط و دقیقاً همین مدل اجرا می‌شود
+  if (hasExplicit) {
+    if (explicit) {
+      push(explicit);
+      if (strict) {
+        return { task: resolvedTask, chain: [explicit], config: cfg, weights: merged, total: all.length, explicit: true, strict: true };
+      }
+    } else if (strict) {
+      return { task: resolvedTask, chain: [], config: cfg, weights: merged, total: all.length, explicit: true, strict: true, missingModelId: opts.modelId };
+    }
+  }
+
   // ۲) قوانین مسیریابی
   const rule = cfg.rules.find(r => r.enabled && r.task === resolvedTask);
   if (rule) {
-    if (rule.modelId) push(all.find(m => m.id === rule.modelId));
+    if (rule.modelId) push(resolveExplicitModel(all, rule.modelId));
     if (rule.providerId) for (const m of applyStrategy(eligible(all, resolvedTask, { ...opts, providerId: rule.providerId }), cfg.strategy, merged, all)) push(m);
-    for (const fid of rule.fallbackModelIds || []) push(all.find(m => m.id === fid));
+    for (const fid of rule.fallbackModelIds || []) push(resolveExplicitModel(all, fid));
   }
   // ۳) مدل پیشفرض
-  if (cfg.defaultModelId && !opts.modelId) push(all.find(m => m.id === cfg.defaultModelId));
+  if (cfg.defaultModelId && !hasExplicit) push(resolveExplicitModel(all, cfg.defaultModelId));
   // ۴) کاندیدهای مناسب تسک
   const cands = eligible(all, resolvedTask, { ...opts, maxLatency: opts.maxLatency || cfg.latencyLimitMs || 0 });
   for (const m of applyStrategy(cands, opts.strategy || cfg.strategy, merged, all)) push(m);
   // ۵) در نهایت هر مدل چت سالم
   if (chain.length < 2) for (const m of applyStrategy(eligible(all, "chat"), "adaptive", merged, all)) push(m);
 
-  return { task: resolvedTask, chain: chain.slice(0, 1 + (cfg.maxFallbacks ?? 3)), config: cfg, weights: merged, total: all.length };
+  return { task: resolvedTask, chain: chain.slice(0, 1 + (cfg.maxFallbacks ?? 3)), config: cfg, weights: merged, total: all.length, explicit: hasExplicit, strict: false };
 }
 
 // اجرای واقعی درخواست با failover و caching
 export async function route(env, messages, opts = {}) {
   const text = typeof opts.text === "string" ? opts.text : messages.filter(m => m.role === "user").map(m => (typeof m.content === "string" ? m.content : "")).join(" ");
-  const { task, chain, config } = await selectModels(env, { text, task: opts.task, opts });
-  if (!chain.length) throw new Error(pxText("هیچ مدل سالمی در رجیستری موجود نیست. ابتدا یک پروایدر اضافه کنید."));
+  const sel = await selectModels(env, { text, task: opts.task, opts });
+  const { task, chain, config } = sel;
+  if (!chain.length) {
+    if (sel.missingModelId) {
+      throw new Error(pxTemplate`مدل انتخاب‌شده (${sel.missingModelId}) در رجیستری یافت نشد. لطفاً مدل دیگری انتخاب کنید یا روی Auto بگذارید.`);
+    }
+    throw new Error(pxText("هیچ مدل سالمی در رجیستری موجود نیست. ابتدا یک پروایدر اضافه کنید."));
+  }
 
   // Try cache first (if enabled and not streaming and not explicitly disabled)
   const useCache = config.enableCache && !opts.onChunk && !opts.skipCache && opts.useCache !== false;
@@ -208,7 +253,7 @@ export async function route(env, messages, opts = {}) {
         // Cache miss, but response stored - return it
         if (res.cached === false) {
           const cost = estimateCost(model, res.promptTokens, res.completionTokens);
-          await recordModelUsage(env, model.id, { ok: true, latency: res.latency, promptTokens: res.promptTokens, completionTokens: res.completionTokens, cost });
+          runInBackground(recordModelUsage(env, model.id, { ok: true, latency: res.latency, promptTokens: res.promptTokens, completionTokens: res.completionTokens, cost }));
           return {
             ...res,
             task,
@@ -236,7 +281,7 @@ export async function route(env, messages, opts = {}) {
     try {
       const res = await callChat(env, provider, model.apiModelId, messages, opts);
       const cost = estimateCost(model, res.promptTokens, res.completionTokens);
-      await recordModelUsage(env, model.id, { ok: true, latency: res.latency, promptTokens: res.promptTokens, completionTokens: res.completionTokens, cost });
+      runInBackground(recordModelUsage(env, model.id, { ok: true, latency: res.latency, promptTokens: res.promptTokens, completionTokens: res.completionTokens, cost }));
       return {
         ...res, task, cost, modelId: model.id, displayName: model.displayName,
         attempts, failover: attempts.length > 0, chainLength: chain.length
@@ -245,9 +290,9 @@ export async function route(env, messages, opts = {}) {
       if (opts.signal?.aborted) throw e;
       const err = String(e.message || e).slice(0, 200);
       attempts.push({ model: model.apiModelId, provider: provider.name, error: err, ms: Date.now() - t0 });
-      await recordModelUsage(env, model.id, { ok: false, error: err });
+      runInBackground(recordModelUsage(env, model.id, { ok: false, error: err }));
       if (attempts.length === 1) {
-        await audit(env, { userId: opts.userId || 0, action: "routing.failover", resource: model.id, result: "fail", meta: { error: err, task } });
+        runInBackground(audit(env, { userId: opts.userId || 0, action: "routing.failover", resource: model.id, result: "fail", meta: { error: err, task } }));
       }
     }
   }

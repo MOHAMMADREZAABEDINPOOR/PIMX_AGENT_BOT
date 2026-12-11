@@ -77,6 +77,34 @@ export const BUILTIN_AGENTS = {
     systemPrompt: "You analyze images precisely: describe content, extract text verbatim when asked, and state what is unclear.",
     tools: [],
     task: "vision", maxSteps: 3
+  },
+  architect: {
+    name: "System Architect",
+    get description(){return pxText("طراحی معماری نرم‌افزار، بازبینی کد و راهکارهای مقیاس‌پذیر")},
+    systemPrompt: "You are a principal software architect. Design clean, fast, secure, production-ready architectures. Provide concrete schemas, trade-offs, and actionable implementation steps.",
+    tools: ["code_analysis", "github_repo", "url_inspector"],
+    task: "coding", maxSteps: 6
+  },
+  deep_research: {
+    name: "Deep Researcher",
+    get description(){return pxText("تحقیق عمیق موازی با چند جستجوی همزمان، خواندن منابع و جمع‌بندی مستند")},
+    systemPrompt: "You are a fast deep-research specialist. Run parallel web searches, inspect authoritative pages, cross-verify facts, and produce a concise, structured executive brief with clickable sources.",
+    tools: ["parallel_web_search", "web_search", "url_inspector", "fetch_page"],
+    task: "research", maxSteps: 6
+  },
+  devops: {
+    name: "Cloudflare & DevOps",
+    get description(){return pxText("عیب‌یابی API، بهینه‌سازی Cloudflare Workers، تست سرعت و سلامت زیرساخت")},
+    systemPrompt: "You are a DevOps and Cloudflare Workers expert. Diagnose endpoints, measure live latency, identify bottlenecks, and give exact fixes.",
+    tools: ["provider_diagnose", "model_speedtest", "url_inspector", "list_models"],
+    task: "coding", maxSteps: 5
+  },
+  tutor: {
+    name: "Smart Tutor",
+    get description(){return pxText("آموزش گام‌به‌گام مفاهیم سخت همراه با مثال عملی و آزمون کوتاه")},
+    systemPrompt: "You are an engaging, crystal-clear tutor. Break down complex concepts step by step with concrete examples, analogies, and a brief 2-question check at the end.",
+    tools: ["calculator", "web_search"],
+    task: "reasoning", maxSteps: 4
   }
 };
 
@@ -174,20 +202,27 @@ class Timeline {
 }
 
 // ── Planner ───────────────────────────────────
-export async function makePlan(env, goal, agent, availableTools) {
-  const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join("\n") || "- (none)";
-  const prompt = `Goal: ${goal}\n\nAvailable tools:\n${toolList}\n\nReturn ONLY JSON:\n{"complex":true|false,"steps":[{"title":"short step title","tool":"tool_name or null","why":"one short clause"}],"final":"what the final deliverable should be"}\nMax 6 steps. If the goal is a simple question, set complex=false with a single step.`;
+export async function makePlan(env, goal, agent, availableTools, opts = {}) {
+  if (!availableTools.length) {
+    return { complex: false, steps: [{ title: pxText("پاسخ مستقیم"), tool: null }], final: "" };
+  }
+  const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join("\n");
+  const prompt = `Goal: ${goal}\n\nAvailable tools:\n${toolList}\n\nReturn ONLY JSON:\n{"complex":true|false,"steps":[{"title":"short step title","tool":"tool_name or null","args":{},"parallel":true|false,"why":"short reason"}],"final":"deliverable"}\nRules: Max 4 steps. Mark independent read-only steps with "parallel":true and provide exact JSON "args" directly when possible. If no external tool is needed, set complex=false.`;
   try {
-    const { json } = await completeJson(env, prompt, { system: "You are a planning module. Output strict JSON only.", maxTokens: 700, temperature: 0.2, task: "reasoning" });
-    const steps = Array.isArray(json.steps) ? json.steps.slice(0, 6) : [];
-    return { complex: !!json.complex && steps.length > 1, steps, final: json.final || "" };
+    const { json } = await completeJson(env, prompt, {
+      system: "You are a fast, precise planning module. Output strict JSON only.",
+      maxTokens: 650, temperature: 0.1, task: "fast", modelId: opts.modelId, allowFallback: true
+    });
+    const steps = Array.isArray(json.steps) ? json.steps.slice(0, 5) : [];
+    const hasTool = steps.some(s => s.tool && availableTools.find(t => t.name === s.tool));
+    return { complex: (!!json.complex || hasTool) && steps.length > 0 && hasTool, steps, final: json.final || "" };
   } catch {
     return { complex: false, steps: [{ title: pxText("پاسخ مستقیم"), tool: null }], final: "" };
   }
 }
 
 // ── Agent run ─────────────────────────────────
-export async function runAgent(env, { agentId = "builtin:master", goal, userId = 0, onUpdate, context = "", maxSteps, confirmDangerous = false }) {
+export async function runAgent(env, { agentId = "builtin:master", goal, userId = 0, onUpdate, context = "", maxSteps, confirmDangerous = false, modelId = null }) {
   const agent = await getAgent(env, agentId);
   if (!agent) throw new Error(pxText("عامل یافت نشد"));
   const runId = newId("run");
@@ -202,26 +237,29 @@ export async function runAgent(env, { agentId = "builtin:master", goal, userId =
   await indexAdd(env, RUN_INDEX, runId);
 
   const planStep = await timeline.add(pxText("برنامهریزی"));
-  const plan = await makePlan(env, goal, agent, tools);
+  const plan = await makePlan(env, goal, agent, tools, { modelId: modelId || agent.preferredModels?.[0] });
   await timeline.finish(planStep, "done", plan.complex ? pxTemplate`${plan.steps.length} مرحله` : pxText("پاسخ مستقیم"));
   run.plan = plan;
 
   const findings = [];
   let totalCost = 0, totalTokens = 0;
 
-  // اجرای ابزارها بر اساس پلن (با self-correction)
+  // اجرای موازی و هوشمند ابزارها بر اساس پلن (با self-correction)
   if (plan.complex) {
-    for (const step of plan.steps.slice(0, budgetSteps)) {
+    const execSteps = plan.steps.slice(0, budgetSteps);
+    const executeOne = async (step) => {
       const st = await timeline.add(step.title || pxText("مرحله"));
-      if (!step.tool || !tools.find(t => t.name === step.tool)) {
+      const toolDef = step.tool ? tools.find(t => t.name === step.tool) : null;
+      if (!toolDef) {
         await timeline.finish(st, "skip", pxText("ابزار لازم نبود"));
-        continue;
+        return;
       }
-      const argsRes = await buildToolArgs(env, step, goal, findings, tools.find(t => t.name === step.tool));
+      const hasInlineArgs = step.args && typeof step.args === "object" && Object.keys(step.args).length > 0;
+      const argsRes = hasInlineArgs ? step.args : await buildToolArgs(env, step, goal, findings, toolDef);
       let result = await runTool(env, step.tool, argsRes, { userId, confirmed: confirmDangerous });
       let attempt = 1;
-      while (!result.ok && attempt < 3 && !result.needsConfirmation) {
-        const fixed = await repairToolArgs(env, step, goal, argsRes, result.error, tools.find(t => t.name === step.tool));
+      while (!result.ok && attempt < 2 && !result.needsConfirmation) {
+        const fixed = await repairToolArgs(env, step, goal, argsRes, result.error, toolDef);
         if (!fixed) break;
         result = await runTool(env, step.tool, fixed, { userId, confirmed: confirmDangerous });
         attempt++;
@@ -229,12 +267,22 @@ export async function runAgent(env, { agentId = "builtin:master", goal, userId =
       run.toolCalls.push({ tool: step.tool, ok: result.ok, ms: result.ms, error: result.error || null, attempts: attempt });
       if (result.ok) {
         findings.push({ step: step.title, tool: step.tool, data: truncate(result.result) });
-        await timeline.finish(st, "done", "");
+        await timeline.finish(st, "done", result.ms ? `${result.ms}ms` : "");
       } else {
         await timeline.finish(st, "fail", result.error || pxText("ناموفق"));
       }
-      await kvPut(env, runKey(runId), { ...run, steps: timeline.steps });
+    };
+
+    // گام‌های مستقل را موازی اجرا کن تا سرعت ۲ تا ۴ برابر شود
+    const parallelBatch = execSteps.filter(s => s.parallel !== false && s.tool);
+    const sequentialBatch = execSteps.filter(s => s.parallel === false || !s.tool);
+    if (parallelBatch.length > 1) {
+      await Promise.all(parallelBatch.map(executeOne));
+    } else {
+      for (const s of parallelBatch) await executeOne(s);
     }
+    for (const s of sequentialBatch) await executeOne(s);
+    await kvPut(env, runKey(runId), { ...run, steps: timeline.steps });
   }
 
   // سنتز نهایی
@@ -247,7 +295,7 @@ export async function runAgent(env, { agentId = "builtin:master", goal, userId =
   try {
     final = await complete(env, `${context ? `Context:\n${context}\n\n` : ""}Goal: ${goal}${evidence}${plan.final ? `\n\nDeliverable: ${plan.final}` : ""}`, {
       system, task: agent.task || classifyTask(goal), maxTokens: 2600, temperature: 0.5, userId,
-      modelId: agent.preferredModels?.[0]
+      modelId: modelId || agent.preferredModels?.[0]
     });
     await timeline.finish(synthStep, "done", final.displayName || final.model);
   } catch (e) {
@@ -353,4 +401,151 @@ export async function factCheck(env, claim, { userId = 0, onUpdate } = {}) {
     goal: `Fact-check this claim and output: Verdict, Confidence %, Evidence with URLs, and what remains uncertain.\n\nClaim: ${claim}`,
     userId, onUpdate
   });
+}
+
+// ─────────────────────────────────────────────
+// ⚡ Auto-Agentic Mode — تصمیم هوشمند ابزار + اجرای موازی + پاسخ دقیق
+// ─────────────────────────────────────────────
+export async function runAutoAgentic(env, { goal, userId = 0, modelId = null, onUpdate = null, context = "" }) {
+  const g = String(goal || "").trim();
+  if (!g) throw new Error(pxText("هدف خالی است"));
+  let agentId = "builtin:master";
+  if (/https?:\/\/\S+|سایت|لینک|صفحه/i.test(g) && /تست|بررسی|api|وضعیت|سالم/i.test(g)) {
+    agentId = "builtin:devops";
+  } else if (/تحقیق|جستجو|اخبار|آخرین|جدیدترین|مقایسه.*بازار|research|latest|news/i.test(g)) {
+    agentId = "builtin:deep_research";
+  } else if (/معماری|کد|دیباگ|باگ|refactor|code|function|typescript|python|worker/i.test(g)) {
+    agentId = "builtin:architect";
+  } else if (/راستی‌آزمایی|درست است|شایعه|fact.?check/i.test(g)) {
+    agentId = "builtin:factcheck";
+  }
+  return runAgent(env, { agentId, goal: g, userId, modelId, onUpdate, context, maxSteps: 4 });
+}
+
+// ─────────────────────────────────────────────
+// ⚔️ Live Arena — مقایسه همزمان چند مدل روی یک سوال
+// ─────────────────────────────────────────────
+export async function runLiveArena(env, { prompt, modelIds = [], count = 3, userId = 0 }) {
+  const { listModels } = await import("../gateway/models.js");
+  const all = await listModels(env, { enabled: true });
+  const chatModels = all.filter(m => m.capabilities?.chat?.supported !== false && !m.capabilities?.embedding?.supported);
+
+  let picked = [];
+  if (Array.isArray(modelIds) && modelIds.length) {
+    for (const id of modelIds) {
+      const hit = chatModels.find(m => m.id === id || m.apiModelId === id || m.slug === id);
+      if (hit && !picked.some(x => x.id === hit.id)) picked.push(hit);
+    }
+  }
+  if (picked.length < 2) {
+    const healthy = chatModels.filter(m => m.status === "healthy");
+    const pool = healthy.length >= 2 ? healthy : chatModels;
+    const seenProv = new Set(picked.map(m => m.providerId));
+    for (const m of pool) {
+      if (picked.length >= count) break;
+      if (picked.some(x => x.id === m.id)) continue;
+      if (!seenProv.has(m.providerId) || pool.length <= count) {
+        picked.push(m);
+        seenProv.add(m.providerId);
+      }
+    }
+    for (const m of pool) {
+      if (picked.length >= count) break;
+      if (!picked.some(x => x.id === m.id)) picked.push(m);
+    }
+  }
+  if (!picked.length) throw new Error(pxText("هیچ مدلی برای مقایسه در رجیستری موجود نیست."));
+
+  const results = await Promise.all(picked.map(async (m) => {
+    const t0 = Date.now();
+    try {
+      const r = await route(env, [{ role: "user", content: prompt }], {
+        modelId: m.id, strictModel: true, maxTokens: 900, temperature: 0.5, userId, skipCache: true
+      });
+      return {
+        ok: true,
+        modelId: m.id,
+        model: r.model,
+        displayName: m.displayName || m.apiModelId,
+        provider: m.providerName || r.providerName,
+        latency: r.latency || (Date.now() - t0),
+        tokens: (r.promptTokens || 0) + (r.completionTokens || 0),
+        cost: r.cost || 0,
+        text: r.text || ""
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        modelId: m.id,
+        model: m.apiModelId,
+        displayName: m.displayName || m.apiModelId,
+        provider: m.providerName,
+        latency: Date.now() - t0,
+        error: String(e.message || e).slice(0, 180)
+      };
+    }
+  }));
+
+  results.sort((a, b) => (b.ok - a.ok) || ((a.latency || 9e9) - (b.latency || 9e9)));
+  return { prompt, count: results.length, fastest: results.find(r => r.ok) || null, results };
+}
+
+// ─────────────────────────────────────────────
+// ⚡ Live SpeedTest — سنجش سریع تاخیر واقعی مدل‌ها به صورت موازی
+// ─────────────────────────────────────────────
+export async function runSpeedTest(env, { limit = 6 } = {}) {
+  const { listModels } = await import("../gateway/models.js");
+  const all = await listModels(env, { enabled: true });
+  const chatModels = all
+    .filter(m => m.capabilities?.chat?.supported !== false && !m.capabilities?.embedding?.supported)
+    .slice(0, limit);
+
+  if (!chatModels.length) return { tested: 0, ok: 0, fastest: null, results: [] };
+
+  const results = await Promise.all(chatModels.map(async (m) => {
+    const t0 = Date.now();
+    try {
+      const r = await route(env, [{ role: "user", content: "Reply with: OK" }], {
+        modelId: m.id, strictModel: true, maxTokens: 16, temperature: 0, timeout: 12000, skipCache: true
+      });
+      return {
+        ok: true,
+        modelId: m.id,
+        name: m.displayName || m.apiModelId,
+        apiModelId: m.apiModelId,
+        provider: m.providerName || r.providerName,
+        latency: r.latency || (Date.now() - t0)
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        modelId: m.id,
+        name: m.displayName || m.apiModelId,
+        apiModelId: m.apiModelId,
+        provider: m.providerName,
+        latency: Date.now() - t0,
+        error: String(e.message || e).slice(0, 140)
+      };
+    }
+  }));
+
+  results.sort((a, b) => (b.ok - a.ok) || (a.latency - b.latency));
+  return {
+    tested: results.length,
+    ok: results.filter(r => r.ok).length,
+    fastest: results.find(r => r.ok) || null,
+    results
+  };
+}
+
+// ─────────────────────────────────────────────
+// ✨ Smart Prompt Enhancer — تبدیل پرامپت ساده به پرامپت حرفه‌ای
+// ─────────────────────────────────────────────
+export async function enhancePrompt(env, { prompt, modelId = null, userId = 0 }) {
+  const sys = "You are an elite prompt engineer. Rewrite the user's rough request into a clear, structured, high-precision prompt in the same language (Persian if input is Persian). Output ONLY the improved prompt without preamble or explanation.";
+  const res = await complete(env, `Original prompt:
+${prompt}`, {
+    system: sys, task: "writing", maxTokens: 900, temperature: 0.4, userId, modelId, allowFallback: !modelId
+  });
+  return { original: prompt, enhanced: (res.text || "").trim(), model: res.model, latency: res.latency };
 }
