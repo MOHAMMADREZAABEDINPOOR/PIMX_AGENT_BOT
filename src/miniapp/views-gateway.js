@@ -598,42 +598,17 @@ window.providerDiagnose = function () {
 function diagnoseHtml(r) {
   return '<div class="mb12">' + (r.ok ? note("✓ " + h(r.summary), "") : note("✕ " + h(r.summary), "err")) + "</div>" +
     '<div class="steps">' + (r.steps || []).map(function (s) {
-      var cls = s.ok ? "done" : (s.optional ? "run" : "fail");
-      var ico = s.ok ? "✓" : (s.optional ? "!" : "✕");
-      return '<div class="step ' + cls + '"><i class="step-i">' + ico + "</i>" +
-        '<div class="sp"><div class="step-t">' + h(s.name) + (s.optional && !s.ok ? ' <span class="tny">(اختیاری)</span>' : "") + (s.ms ? ' <span class="tny mono">' + ms(s.ms) + "</span>" : "") + "</div>" +
+      return '<div class="step ' + (s.ok ? "done" : "fail") + '"><i class="step-i">' + (s.ok ? "✓" : "✕") + "</i>" +
+        '<div class="sp"><div class="step-t">' + h(s.name) + (s.ms ? ' <span class="tny mono">' + ms(s.ms) + "</span>" : "") + "</div>" +
         '<div class="step-d">' + h(s.detail || "") + "</div></div></div>";
     }).join("") + "</div>" +
     (r.info ? '<h4 class="mt16 mb8">Info</h4>' + kv("Format", bdg(r.info.format, "acc")) +
-      (r.info.testedModel ? kv("Tested Model", '<span class="mono ltr">' + h(short(r.info.testedModel, 34)) + "</span>") : "") +
       kv("Discovered Models", n(r.info.discovered)) +
       kv("Chat", r.info.chatOk ? bdg("ok", "ok") : bdg("fail", "err")) +
-      kv("Streaming", r.info.streamOk === null ? bdg("unknown", "mut") : r.info.streamOk ? bdg("ok", "ok") : bdg("optional", "mut")) +
+      kv("Streaming", r.info.streamOk === null ? bdg("unknown", "mut") : r.info.streamOk ? bdg("ok", "ok") : bdg("fail", "err")) +
       ((r.info.modelSample || []).length ? '<div class="chips mt8">' + r.info.modelSample.slice(0, 8).map(function (m) { return '<span class="chip mono">' + h(short(m, 26)) + "</span>"; }).join("") + "</div>" : "") : "") +
-    (r.diagnosis && r.diagnosis.fix ? '<div class="mt12">' + note(pxText("<b>راهحل:</b> ") + h(r.diagnosis.fix), r.ok ? "" : "warn") + "</div>" : "");
+    (r.diagnosis && r.diagnosis.fix ? '<div class="mt12">' + note(pxText("<b>راهحل:</b> ") + h(r.diagnosis.fix), "warn") + "</div>" : "");
 }
-window.runMiniSpeedTest = async function () {
-  sheet({
-    title: pxText("🚀 تست سرعت زنده مدل‌ها"),
-    body: loading(pxText("در حال پینگ موازی مدل‌های فعال…")),
-    foot: pxText('<button class="btn gho" onclick="closeSheet()">بستن</button>')
-  });
-  try {
-    var r = await api("/speedtest", { body: { limit: 6 }, long: true, timeout: 60000 });
-    var rows = (r.results || []).map(function (x, i) {
-      return li({
-        icon: x.ok ? (i === 0 ? "🏆" : "🟢") : "🔴",
-        title: h(x.name || x.apiModelId),
-        sub: h(x.provider || "") + (x.error ? " · " + h(short(x.error, 40)) : ""),
-        end: x.ok ? bdg(ms(x.latency), i === 0 ? "ok" : "acc") : bdg("err", "err")
-      });
-    });
-    sheetBody(
-      (r.fastest ? '<div class="mb12">' + note(pxText("⚡ سریع‌ترین الان: <b>") + h(r.fastest.name) + "</b> (" + ms(r.fastest.latency) + ")", "") + "</div>" : "") +
-      lst(rows, { icon: "🚀", title: pxText("مدلی یافت نشد"), sub: pxText("ابتدا یک پروایدر و مدل فعال کنید") })
-    );
-  } catch (e) { sheetBody(errBox(e)); }
-};
 window.provTest = async function (id) {
   sheet({
     title: pxText("تست اتصال پروایدر"),

@@ -13,7 +13,6 @@ const CACHE_TTL_LONG = 86400; // 24 hours (for stable prompts)
 // Cache key generation with semantic awareness
 export function generateCacheKey(request) {
   const {
-    providerId,
     model,
     modelVersion,
     messages,
@@ -35,7 +34,6 @@ export function generateCacheKey(request) {
   // Create cache key components
   const components = {
     language: currentLanguage(),
-    providerId: providerId || "default",
     model: model || "unknown",
     modelVersion: modelVersion || "default",
     messagesHash: hashContent(normalizedMessages),

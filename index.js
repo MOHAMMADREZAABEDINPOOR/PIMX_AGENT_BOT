@@ -36,7 +36,6 @@ import {
   platformCron, platformMenuKb, PLATFORM_COMMANDS
 } from "./src/telegram/platform.js";
 import { route as gatewayRoute } from "./src/gateway/router.js";
-import { runAutoAgentic } from "./src/agents/runtime.js";
 import { listModels as pfListModels } from "./src/gateway/models.js";
 import { trackPlatformUsage } from "./src/ops/monitor.js";
 import { extractMemories as pfExtractMemories, extractGraph as pfExtractGraph } from "./src/knowledge/memory.js";
@@ -126,7 +125,7 @@ function initializeSecrets(env) {
     // No warnings needed for optional providers
   }
 }
-function loadEnvKeys(env, execCtx = null) {
+function loadEnvKeys(env) {
   GLOBAL_ENV = env;
   
   // Initialize all secrets from environment (new secure method)
@@ -156,7 +155,6 @@ function loadEnvKeys(env, execCtx = null) {
   initPlatform({
     env: platformEnv,
     adminId: ADMIN_ID,
-    execCtx,
     tg: {
       sendMessage: (chatId, html, kb = null) => sendMessage(chatId, html, kb),
       sendDocument,
@@ -324,11 +322,6 @@ const STICKY_MODES = {
   chat: {
     get label(){return pxText("💬 چت هوشمند")},
     get hint(){return pxText("هر پیامی بفرستید تا هوش مصنوعی پاسخ دهد.")},
-    wrap: null
-  },
-  agentic: {
-    get label(){return pxText("⚡ حالت ایجنتیک خودکار")},
-    get hint(){return pxText("هر پیامی بفرستید، بات خودکار ابزارهای لازم (وب، کد، تحلیل، API) را موازی اجرا کرده و پاسخ دقیق می‌دهد.")},
     wrap: null
   },
 
@@ -1592,9 +1585,7 @@ function mainMenuKb(userId = null) {
   const rows = [
     [{ text: pxText("💾 دانلود اطلاعات من"), callback_data: "backup:account", style: "success" }, { text: pxText("📥 بازیابی و انتقال"), callback_data: "restore", style: "primary" }],
     [{ text: pxText("✨ گفتگوی هوشمند"), callback_data: "mode:chat" }, { text: pxText("🔎 جستجوی زنده"), callback_data: "mode:websearch" }],
-    [{ text: pxText("⚡ حالت ایجنتیک"), callback_data: "mode:agentic" }, { text: pxText("⚔️ آرنای مقایسه"), callback_data: "pf:arena" }],
     [{ text: "🧠 AI Council", callback_data: "pf:council" }, { text: pxText("🔬 تحقیق عمیق"), callback_data: "mode:research" }],
-    [{ text: pxText("🚀 تست سرعت مدل‌ها"), callback_data: "pf:speedtest" }, { text: pxText("✨ تقویت پرامپت"), callback_data: "pf:enhance" }],
     [{ text: pxText("🤖 مدل‌ها"), callback_data: "models" }, { text: pxText("🔌 پروایدرها"), callback_data: "pf:providers" }],
     [{ text: pxText("🤝 ایجنت‌ها"), callback_data: "pf:agents" }, { text: pxText("📚 دانش من"), callback_data: "kb" }],
     [{ text: pxText("🛠 جعبه‌ابزار"), callback_data: "tools" }, { text: pxText("⚡ اتوماسیون"), callback_data: "pf:tasks" }],
@@ -1806,14 +1797,11 @@ async function modelsView(env, current, category = "all", page = 1) {
   // ۲. نمایش مدل‌های صفحه (شبکه ۲ ستونه)
   const start = (curPage - 1) * pageSize;
   const pageModels = models.slice(start, start + pageSize);
-  const modelBtns = pageModels.map((m, idx) => {
+  const modelBtns = pageModels.map(m => {
     const isCur = current === m.id || current === m.apiModelId;
-    const directCb = `setmodel:${m.id}`;
-    // جلوگیری از بریده‌شدن شناسه مدل‌های طولانی در محدودیت ۶۴ بایتی تلگرام
-    const cb = directCb.length <= 64 ? directCb : `sm:${category}:${curPage}:${idx}`;
     return {
       text: `${isCur ? "✅ " : m.badge + " "}${m.name.slice(0, 24)}`,
-      callback_data: cb
+      callback_data: `setmodel:${m.id}`.slice(0, 64)
     };
   });
   for (let i = 0; i < modelBtns.length; i += 2) {
@@ -2023,40 +2011,16 @@ async function aiReply(env, chatId, userId, userText, opts = {}) {
         ], cfg, async full => await streamer.stream(escapeHtml(full.slice(-3800)) + " ▌"));
         result.sources = hits.map(h => ({ title: h.title, uri: h.uri }));
       }
-    } else if (settings.mode === "agentic") {
-      // ⚡ حالت ایجنتیک خودکار: برنامه‌ریزی + اجرای موازی ابزارها + پاسخ دقیق
-      streamer.lastUpdate = 0;
-      await streamer.stream(pxText("⚡ <b>حالت ایجنتیک فعال...</b>\n<i>در حال تحلیل هدف و اجرای موازی ابزارها...</i>"));
-      const ag = await runAutoAgentic(env, {
-        goal: userText,
-        userId,
-        modelId: chosenModel && chosenModel !== "auto" ? chosenModel : null,
-        onUpdate: async (tl) => {
-          await streamer.stream(`⚡ <b>در حال اجرا...</b>\n<pre>${escapeHtml(tl.slice(0, 1200))}</pre>`);
-        }
-      });
-      result = {
-        text: ag.answer || "",
-        model: ag.model || "agentic",
-        providerName: `Agentic (${(ag.toolCalls || []).length} ابزار)`,
-        sources: ag.sources || [],
-        promptTokens: ag.tokens || 0,
-        completionTokens: 0
-      };
     } else if (chosenModel && chosenModel !== "auto") {
-      // مدل انتخابی دستی کاربر — قفل دقیق روی همان مدل (بدون تعویض مخفیانه با مدل دیگر)
+      // مدل انتخابی دستی کاربر یا اپ — ابتدا بررسی رجیستری پلتفرم، سپس مسیرهای کلاسیک
       let usedGateway = false;
-      let matchedRegistry = null;
       try {
         const regModels = await pfListModels(env);
-        matchedRegistry = regModels.find(m => m.id === chosenModel)
-          || regModels.find(m => m.slug === chosenModel)
-          || regModels.find(m => m.apiModelId === chosenModel);
-        if (matchedRegistry) {
+        const match = regModels.find(m => m.id === chosenModel || m.apiModelId === chosenModel || m.slug === chosenModel);
+        if (match) {
           const taskMap = { "👨‍💻 Coding": "coding", "🧠 Reasoning": "reasoning", "🔍 Web": "research", "💬 Chat": "chat" };
           const r = await gatewayRoute(env, messages, {
-            modelId: matchedRegistry.id,
-            strictModel: true,
+            modelId: match.id,
             task: taskMap[category] || undefined,
             maxTokens: cfg.maxTokens, temperature: cfg.temperature, topP: cfg.topP,
             policy: settings.thinkLevel <= 2 ? 'speed' : settings.thinkLevel >= 4 ? 'quality' : 'balanced',
@@ -2064,7 +2028,7 @@ async function aiReply(env, chatId, userId, userText, opts = {}) {
             onChunk: async full => await streamer.stream(escapeHtml(full.slice(-3800)) + " ▌")
           });
           result = r;
-          fellBack = false;
+          fellBack = !!r.failover;
           usedGateway = true;
           await trackPlatformUsage(env, {
             userId, modelId: r.modelId, model: r.model, providerName: r.providerName,
@@ -2074,9 +2038,6 @@ async function aiReply(env, chatId, userId, userText, opts = {}) {
         }
       } catch (err) {
         gatewayError = String(err.message || err);
-        if (matchedRegistry) {
-          throw new Error(pxTemplate`مدل انتخابی شما (${matchedRegistry.displayName || matchedRegistry.apiModelId}) خطا داد: ${gatewayError}`);
-        }
       }
       if (!usedGateway) {
         if (chosenModel.startsWith("gemini")) {
@@ -2084,11 +2045,20 @@ async function aiReply(env, chatId, userId, userText, opts = {}) {
             messages.filter(m => m.role !== "system").map(m => ({
               role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }]
             })),
-            { system, think: cfg, models: [chosenModel] }
+            { system, think: cfg, models: [chosenModel, ...GEMINI_MODELS] }
           );
         } else {
-          result = await callNvidiaStream(chosenModel, messages, cfg,
-            async full => await streamer.stream(escapeHtml(full.slice(-3800)) + " ▌"));
+          try {
+            result = await callNvidiaStream(chosenModel, messages, cfg,
+              async full => await streamer.stream(escapeHtml(full.slice(-3800)) + " ▌"));
+          } catch (err) {
+            // 🔄 مدل انتخابی خراب بود → سوئیچ خودکار به مدل‌های سالم دسته
+            fellBack = true;
+            streamer.lastUpdate = 0;
+            await streamer.stream(pxTemplate`⚠️ <b>مدل ${escapeHtml(chosenModel.split("/").pop())} در دسترس نیست.</b>\n🔄 <i>سوئیچ خودکار به مدل جایگزین...</i>`);
+            result = await callNvidiaCat(category, messages, cfg,
+              async full => await streamer.stream(escapeHtml(full.slice(-3800)) + " ▌"));
+          }
         }
       }
     } else {
@@ -2910,7 +2880,7 @@ async function handleCallback(env, cq) {
 async function handleLocalizedCallback(env, cq) {
   const chatId = cq.message?.chat?.id;
   const userId = cq.from.id;
-  let data = cq.data || "";
+  const data = cq.data || "";
   const ack = (text = "", alert = false) =>
     sendTG("answerCallbackQuery", { callback_query_id: cq.id, text, show_alert: alert });
 
@@ -3039,17 +3009,6 @@ async function handleLocalizedCallback(env, cq) {
     const s = await getUserSettings(env, userId);
     const view = await modelsView(env, s.model, cat, p);
     return editOrSend(chatId, view.text, view.keyboard, cq.message);
-  }
-  if (data.startsWith("sm:")) {
-    const parts = data.split(":");
-    const cat = parts[1] || "all";
-    const pageNum = parseInt(parts[2], 10) || 1;
-    const idx = parseInt(parts[3], 10) || 0;
-    const allM = await getFullCatalog(env);
-    const filtered = cat === "all" ? allM : allM.filter(x => x.cats.includes(cat));
-    const picked = filtered[(pageNum - 1) * 8 + idx];
-    if (!picked) { await ack(pxText("⚠️ مدل یافت نشد، لیست را رفرش کنید"), true); return; }
-    data = `setmodel:${picked.id}`;
   }
   if (data.startsWith("setmodel:")) {
     const m = data.slice(9);
@@ -4425,7 +4384,7 @@ async function handleLocalizedMessage(env, msg) {
 // ─────────────────────────────────────────────
 export default {
   async fetch(request, env, ctx) {
-    loadEnvKeys(env, ctx);
+    loadEnvKeys(env);
     const url = new URL(request.url);
     MINIAPP_URL = env.MINIAPP_URL || `https://${url.hostname}/app`;
     // Seeding/purging is idempotent and irrelevant to the response — never block on it.

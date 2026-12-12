@@ -7,7 +7,6 @@
 export const ctx = {
   env: null,
   adminId: 0,
-  execCtx: null,
   tg: {},
   ai: {},
   util: {}
@@ -16,22 +15,10 @@ export const ctx = {
 export function initPlatform(deps) {
   if (deps.env !== undefined) ctx.env = deps.env;
   if (deps.adminId !== undefined) ctx.adminId = deps.adminId;
-  if (deps.execCtx !== undefined) ctx.execCtx = deps.execCtx;
   if (deps.tg) Object.assign(ctx.tg, deps.tg);
   if (deps.ai) Object.assign(ctx.ai, deps.ai);
   if (deps.util) Object.assign(ctx.util, deps.util);
   return ctx;
-}
-
-export function runInBackground(promise) {
-  const safe = Promise.resolve(promise).catch(() => {});
-  if (ctx.execCtx && typeof ctx.execCtx.waitUntil === "function") {
-    try {
-      ctx.execCtx.waitUntil(safe);
-      return;
-    } catch {}
-  }
-  return safe;
 }
 
 export function env() {

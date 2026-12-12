@@ -39,7 +39,7 @@ const S = {
   token: null, user: null, isAdmin: false, meta: {}, ready: false,
   route: "home", params: {}, query: {},
   cache: {}, inflight: {}, tab: {}, deadConvs: {},
-  chat: { id: null, messages: [], modelId: (function(){ try { return localStorage.getItem("pimx_chat_model") || ""; } catch (e) { return ""; } })(), agentic: (function(){ try { return localStorage.getItem("pimx_chat_agentic") === "1"; } catch (e) { return false; } })(), sending: false, sideOpen: false, creating: false, search: "" },
+  chat: { id: null, messages: [], modelId: "", sending: false, sideOpen: false, creating: false, search: "" },
   council: { mode: "judge", count: 3, rounds: 2, question: "", running: false, last: null, modelIds: [] },
   arena: { models: ["gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"], prompt: "", running: false, results: {}, winner: null },
   navOpen: false, palOpen: false, palSel: 0, theme: "dark"

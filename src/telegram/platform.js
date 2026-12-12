@@ -19,7 +19,7 @@ import { diagnose } from "../gateway/doctor.js";
 import { runBenchmark, QUICK_TASKS, FULL_TASKS, compareModels } from "../gateway/benchmark.js";
 import { getRoutingConfig, setRoutingConfig, POLICIES, selectModels, route } from "../gateway/router.js";
 import { snapshot, usageRange, healthOverview, evaluateAlerts, healthSweep, trackPlatformUsage, listAlertRules, addAlertRule } from "../ops/monitor.js";
-import { listAgents, runAgent, runAutoAgentic, runLiveArena, runSpeedTest, enhancePrompt, researchReport, factCheck } from "../agents/runtime.js";
+import { listAgents, runAgent, researchReport, factCheck } from "../agents/runtime.js";
 import { listTools, runTool } from "../agents/tools.js";
 import { parseIntent, execute, stagePending, takePending, quickIntent } from "../agents/nlops.js";
 import { listTasks, createTask, deleteTask, taskFromNaturalLanguage, tickTasks, listWorkflows, runWorkflow, workflowFromNaturalLanguage } from "../ops/automation.js";
@@ -60,10 +60,6 @@ export function platformMenuKb(appUrl) {
     [{ text: pxText("📊 بنچمارک"), callback_data: "pf:bench" }, { text: pxText("⇄ مسیریابی"), callback_data: "pf:routing" }],
     [{ text: pxText("◎ مانیتورینگ"), callback_data: "pf:monitor" }, { text: pxText("💬 چت‌های Mini App"), callback_data: "pf:chats" }],
     [{ text: pxText("✦ ایجنت‌ها"), callback_data: "pf:agents" }, { text: pxText("⏱ اتوماسیون"), callback_data: "pf:tasks" }],
-    [{ text: pxText("⚡ اجرای ایجنتیک"), callback_data: "pf:do" }, { text: pxText("⚔️ آرنای مقایسه"), callback_data: "pf:arena" }],
-    [{ text: pxText("🚀 تست سرعت زنده"), callback_data: "pf:speedtest" }, { text: pxText("✨ تقویت پرامپت"), callback_data: "pf:enhance" }],
-    [{ text: pxText("💻 بازبینی کد"), callback_data: "pf:codereview" }, { text: pxText("🌐 بازرس URL"), callback_data: "pf:inspect" }],
-    [{ text: pxText("🎓 آموزگار هوشمند"), callback_data: "pf:tutor" }, { text: pxText("🔬 تحقیق عمیق"), callback_data: "pf:deep" }],
     [{ text: pxText("▥ مصرف و هزینه"), callback_data: "pf:usage" }]
   ];
   if (appUrl) rows.unshift([{ text: "🖥 Mini App", web_app: { url: appUrl } }]);
@@ -198,134 +194,6 @@ export async function handlePlatformCommand(env, chatId, userId, cmd, args, opts
     case "/factcheck": {
       if (!args) { await send(chatId, pxText("🔎 فرمت: <code>/factcheck ادعای مورد بررسی</code>"), backKb()); return true; }
       return runAgentTg(env, chatId, userId, "builtin:factcheck", `Fact-check: ${args}`);
-    }
-
-    case "/do": case "/agentic": {
-      if (!args) {
-        await send(chatId, pxText("⚡ <b>حالت ایجنتیک خودکار</b>\n\nفرمت: <code>/do هدف یا کار شما</code>\nمثال: <code>/do آخرین قیمت بیت‌کوین و تحلیل کوتاه بازار</code>\n\nبات خودکار ابزار مناسب (وب، تحلیل، کد، API) را موازی اجرا کرده و پاسخ دقیق می‌دهد."), backKb());
-        return true;
-      }
-      const statusMsg = await send(chatId, pxText("⚡ <b>ایجنت هوشمند فعال شد...</b>\n<i>در حال برنامه‌ریزی و اجرای موازی ابزارها</i>"));
-      try {
-        const res = await runAutoAgentic(env, {
-          goal: args, userId,
-          onUpdate: async (tl) => {
-            await send(chatId, `⚡ <b>در حال اجرا...</b>\n<pre>${esc(tl.slice(0, 1200))}</pre>`, null, statusMsg);
-          }
-        });
-        const srcHtml = (res.sources || []).length
-          ? "\n\n🔗 <b>منابع:</b>\n" + res.sources.slice(0, 5).map(s => `• <a href="${esc(s.uri)}">${esc(s.title.slice(0, 60))}</a>`).join("\n")
-          : "";
-        const body = ctx.util?.mdToHtml ? ctx.util.mdToHtml(res.answer || "") : esc(res.answer || "");
-        const meta = `⚡ Agentic · ${esc(String(res.model || "").split("/").pop())} · ${fmtMs(res.latency)} · ${(res.toolCalls || []).length} ابزار`;
-        await send(chatId, `${body}${srcHtml}\n\n<i>${meta}</i>`, backKb(), statusMsg);
-      } catch (e) {
-        await send(chatId, pxTemplate`⚠️ خطا در اجرای ایجنتیک: <i>${esc(e.message)}</i>`, backKb(), statusMsg);
-      }
-      return true;
-    }
-
-    case "/deep": {
-      if (!args) { await send(chatId, pxText("🔬 فرمت: <code>/deep موضوع تحقیق عمیق</code>"), backKb()); return true; }
-      return runAgentTg(env, chatId, userId, "builtin:deep_research", args);
-    }
-
-    case "/arena": case "/versus": {
-      if (!args) {
-        await send(chatId, pxText("⚔️ <b>آرنای مقایسه زنده مدل‌ها</b>\n\nفرمت: <code>/arena سوال شما</code>\nسوال شما همزمان به ۲ تا ۳ مدل ارسال می‌شود و پاسخ + سرعت هرکدام مقایسه می‌گردد."), backKb());
-        return true;
-      }
-      const waitMsg = await send(chatId, pxText("⚔️ <b>آرنای زنده...</b>\n<i>در حال ارسال همزمان به مدل‌ها...</i>"));
-      try {
-        const r = await runLiveArena(env, { prompt: args, count: 3, userId });
-        const blocks = r.results.map((item, idx) => {
-          const medal = idx === 0 && item.ok ? "🥇" : idx === 1 && item.ok ? "🥈" : item.ok ? "🥉" : "❌";
-          const head = `${medal} <b>${esc(item.displayName)}</b> <i>(${esc(item.provider || "")} · ${fmtMs(item.latency)})</i>`;
-          const content = item.ok ? esc(String(item.text || "").slice(0, 950)) : `<i>خطا: ${esc(item.error)}</i>`;
-          return `${head}\n${content}`;
-        }).join("\n\n━━━━━━━━━━━━\n\n");
-        await send(chatId, `⚔️ <b>نتیجه آرنای زنده (${r.count} مدل)</b>\n\n${blocks}`, backKb(), waitMsg);
-      } catch (e) {
-        await send(chatId, pxTemplate`⚠️ خطا در آرنا: <i>${esc(e.message)}</i>`, backKb(), waitMsg);
-      }
-      return true;
-    }
-
-    case "/speedtest": {
-      const waitMsg = await send(chatId, pxText("🚀 <b>تست سرعت زنده مدل‌ها...</b>\n<i>در حال پینگ موازی مدل‌های فعال...</i>"));
-      try {
-        const r = await runSpeedTest(env, { limit: 6 });
-        if (!r.tested) {
-          await send(chatId, pxText("⚠️ هیچ مدل فعالی برای تست سرعت یافت نشد."), backKb(), waitMsg);
-          return true;
-        }
-        const rows = r.results.map((x, i) => {
-          const badge = x.ok ? (i === 0 ? "🏆" : "🟢") : "🔴";
-          return `${badge} <b>${esc(x.name)}</b> <i>(${esc(x.provider || "")})</i> — ${x.ok ? `<b>${fmtMs(x.latency)}</b>` : `<i>${esc(x.error || "خطا")}</i>`}`;
-        }).join("\n");
-        const best = r.fastest ? pxTemplate`\n\n⚡ سریع‌ترین الان: <b>${esc(r.fastest.name)}</b> (${fmtMs(r.fastest.latency)})` : "";
-        await send(chatId, `🚀 <b>نتیجه تست سرعت زنده (${r.ok}/${r.tested} سالم)</b>\n\n${rows}${best}`,
-          kb([[{ text: pxText("🔄 تست مجدد"), callback_data: "pf:speedtest" }], [{ text: pxText("‹ زیرساخت"), callback_data: "pf:menu" }]]), waitMsg);
-      } catch (e) {
-        await send(chatId, pxTemplate`⚠️ خطا در تست سرعت: <i>${esc(e.message)}</i>`, backKb(), waitMsg);
-      }
-      return true;
-    }
-
-    case "/enhance": {
-      if (!args) {
-        await send(chatId, pxText("✨ <b>تقویت هوشمند پرامپت</b>\n\nفرمت: <code>/enhance پرامپت ساده شما</code>"), backKb());
-        return true;
-      }
-      const waitMsg = await send(chatId, pxText("✨ <i>در حال ارتقای حرفه‌ای پرامپت...</i>"));
-      try {
-        const r = await enhancePrompt(env, { prompt: args, userId });
-        await send(chatId, `✨ <b>پرامپت بهینه‌شده:</b>\n\n<pre>${esc(r.enhanced.slice(0, 3200))}</pre>\n\n<i>${esc(String(r.model || "").split("/").pop())} · ${fmtMs(r.latency)}</i>`, backKb(), waitMsg);
-      } catch (e) {
-        await send(chatId, pxTemplate`⚠️ خطا در تقویت پرامپت: <i>${esc(e.message)}</i>`, backKb(), waitMsg);
-      }
-      return true;
-    }
-
-    case "/codereview": {
-      if (!args) {
-        await send(chatId, pxText("💻 <b>بازبینی و معماری کد</b>\n\nفرمت: <code>/codereview کد یا توضیح معماری شما</code>"), backKb());
-        return true;
-      }
-      return runAgentTg(env, chatId, userId, "builtin:architect", `Review, optimize, and find bugs in this code:\n\n${args}`);
-    }
-
-    case "/inspect": {
-      if (!args) {
-        await send(chatId, pxText("🌐 <b>بازرس زنده URL/API</b>\n\nفرمت: <code>/inspect https://example.com</code>"), backKb());
-        return true;
-      }
-      const waitMsg = await send(chatId, pxText("🌐 <i>در حال بررسی زنده آدرس...</i>"));
-      const r = await runTool(env, "url_inspector", { url: args.trim() }, { userId, confirmed: true });
-      await send(chatId, r.ok
-        ? `🌐 <b>نتیجه بازرسی URL</b> (${fmtMs(r.ms)})\n\n<pre>${esc(JSON.stringify(r.result, null, 2).slice(0, 3200))}</pre>`
-        : pxTemplate`⚠️ خطا در بازرسی URL: <i>${esc(r.error)}</i>`, backKb(), waitMsg);
-      return true;
-    }
-
-    case "/tutor": {
-      if (!args) {
-        await send(chatId, pxText("🎓 <b>آموزگار هوشمند گام‌به‌گام</b>\n\nفرمت: <code>/tutor مبحثی که می‌خواهی یاد بگیری</code>"), backKb());
-        return true;
-      }
-      return runAgentTg(env, chatId, userId, "builtin:tutor", args);
-    }
-
-    case "/json": {
-      if (!args) {
-        await send(chatId, pxText('🧩 <b>اعتبارسنج و فرمت‌کننده JSON</b>\n\nفرمت: <code>/json {"key":"value"}</code>'), backKb());
-        return true;
-      }
-      const r = await runTool(env, "json_transform", { data: args.trim() }, { userId, confirmed: true });
-      await send(chatId, r.ok
-        ? `🧩 <b>JSON معتبر است ✓</b>\n\n<pre>${esc(JSON.stringify(r.result, null, 2).slice(0, 3200))}</pre>`
-        : pxTemplate`⚠️ JSON نامعتبر: <i>${esc(r.error)}</i>`, backKb());
-      return true;
     }
 
     case "/tools": {
@@ -1187,14 +1055,6 @@ export async function handlePlatformCallback(env, cq, opts = {}) {
     return true;
   }
   if (action === "providers") { await ack(); return listProvidersMsg(env, chatId, editMsg); }
-  if (action === "speedtest") { await ack(pxText("تست سرعت…")); return handlePlatformCommand(env, chatId, userId, "/speedtest", ""); }
-  if (action === "do") { await ack(); return handlePlatformCommand(env, chatId, userId, "/do", ""); }
-  if (action === "arena") { await ack(); return handlePlatformCommand(env, chatId, userId, "/arena", ""); }
-  if (action === "enhance") { await ack(); return handlePlatformCommand(env, chatId, userId, "/enhance", ""); }
-  if (action === "codereview") { await ack(); return handlePlatformCommand(env, chatId, userId, "/codereview", ""); }
-  if (action === "inspect") { await ack(); return handlePlatformCommand(env, chatId, userId, "/inspect", ""); }
-  if (action === "tutor") { await ack(); return handlePlatformCommand(env, chatId, userId, "/tutor", ""); }
-  if (action === "deep") { await ack(); return handlePlatformCommand(env, chatId, userId, "/deep", ""); }
   if (action === "models") { await ack(); return modelsBrowser(env, chatId, editMsg); }
   if (action === "mall") { await ack(); return listModelsMsg(env, chatId, "all-list", null, editMsg, Number(arg) || 0); }
   if (action === "mhealthy") { await ack(); return listModelsMsg(env, chatId, "healthy", null, editMsg); }
@@ -1678,8 +1538,6 @@ export const PLATFORM_COMMANDS = [
   "/mindmap", "/diagram", "/dailybrief", "/digest", "/exportchat", "/export",
   "/shortcuts", "/macros", "/voice", "/transcribe",
   "/tools", "/tool", "/automate", "/tasks", "/workflows", "/workflow",
-  "/promptlab", "/alert", "/audit", "/council",
-  "/do", "/agentic", "/deep", "/arena", "/versus", "/speedtest", "/enhance",
-  "/codereview", "/inspect", "/tutor", "/json"
+  "/promptlab", "/alert", "/audit", "/council"
 ];
 

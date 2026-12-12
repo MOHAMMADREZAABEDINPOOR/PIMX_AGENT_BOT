@@ -4,7 +4,6 @@
 // ─────────────────────────────────────────────
 import { API_FORMATS, authHeaders, buildUrl, pickKey, recordProviderCall } from "./providers.js";
 import { languageMessages } from '../i18n/server.js';
-import { runInBackground } from "../core/ctx.js";
 
 const DEFAULT_TIMEOUT = 45000;
 
@@ -93,13 +92,13 @@ function buildBody(provider, model, messages, opts) {
     if (!isThinking && opts.temperature !== undefined) out.temperature = opts.temperature;
     return out;
   }
-  const isOSeries = /^(openai\/)?(o1|o3|o4)/i.test(String(model || ""));
   return {
     model,
     messages,
     stream: !!opts.stream,
-    ...(isOSeries ? {} : { temperature: opts.temperature ?? 0.7, top_p: opts.topP ?? 0.95 }),
-    ...(isOSeries ? { max_completion_tokens: opts.maxTokens ?? 2048 } : { max_tokens: opts.maxTokens ?? 2048 }),
+    temperature: opts.temperature ?? 0.7,
+    top_p: opts.topP ?? 0.95,
+    max_tokens: opts.maxTokens ?? 2048,
     ...(opts.json ? { response_format: { type: "json_object" } } : {}),
     ...(opts.tools ? { tools: opts.tools, tool_choice: opts.toolChoice || "auto" } : {}),
     ...(opts.stream ? { stream_options: { include_usage: true } } : {})
@@ -137,7 +136,7 @@ function parseNonStream(provider, json) {
   }
   const msg = json?.choices?.[0]?.message || {};
   return {
-    text: (typeof msg.content === "string" && msg.content ? msg.content : textOf(msg.content)) || msg.reasoning_content || json?.choices?.[0]?.text || "",
+    text: typeof msg.content === "string" ? msg.content : textOf(msg.content) || json?.choices?.[0]?.text || "",
     promptTokens: json?.usage?.prompt_tokens || 0,
     completionTokens: json?.usage?.completion_tokens || 0,
     toolCalls: (msg.tool_calls || []).map(t => ({ id: t.id, name: t.function?.name, arguments: t.function?.arguments }))
@@ -148,7 +147,7 @@ function deltaOf(provider, obj) {
   const fmt = getFmt(provider);
   if (fmt === "gemini") return (obj?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
   if (fmt === "anthropic") return obj?.delta?.text || obj?.delta?.thinking || "";
-  return obj?.choices?.[0]?.delta?.content || obj?.choices?.[0]?.delta?.reasoning_content || "";
+  return obj?.choices?.[0]?.delta?.content || "";
 }
 
 function usageOf(provider, obj) {
@@ -202,14 +201,10 @@ export async function callChat(env, provider, model, messages, opts = {}) {
       throw Object.assign(new Error("empty response"), { providerId: provider.id, model });
     }
     
-    // Record successful key usage in background for lower latency
-    runInBackground((async () => {
-      const { recordKeyUsage } = await import("./providers.js");
-      await Promise.all([
-        recordKeyUsage(env, provider, entry, { ok: true, ms }),
-        recordProviderCall(env, provider, true, ms, null)
-      ]);
-    })());
+    // Record successful key usage
+    const { recordKeyUsage } = await import("./providers.js");
+    await recordKeyUsage(env, provider, entry, { ok: true, ms });
+    await recordProviderCall(env, provider, true, ms, null);
     
     return finalize(parsed, provider, model, messages, ms);
   }
@@ -298,13 +293,9 @@ export async function callChat(env, provider, model, messages, opts = {}) {
     throw Object.assign(new Error("empty stream"), { providerId: provider.id, model });
   }
   
-  runInBackground((async () => {
-    const { recordKeyUsage } = await import("./providers.js");
-    await Promise.all([
-      recordKeyUsage(env, provider, entry, { ok: true, ms }),
-      recordProviderCall(env, provider, true, ms, null)
-    ]);
-  })());
+  const { recordKeyUsage } = await import("./providers.js");
+  await recordKeyUsage(env, provider, entry, { ok: true, ms });
+  await recordProviderCall(env, provider, true, ms, null);
   
   return finalize({ text: full, promptTokens: usage?.prompt || 0, completionTokens: usage?.completion || 0, toolCalls: [] }, provider, model, messages, ms);
 }
